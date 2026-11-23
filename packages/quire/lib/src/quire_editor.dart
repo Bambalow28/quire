@@ -2945,26 +2945,37 @@ class _CodeBlockHeaderState extends State<_CodeBlockHeader> {
     const muted = Colors.white54;
     final label = theme.textTheme.labelMedium?.copyWith(color: muted);
     return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Semantics(
-          button: true,
-          label: 'Code language, ${languageLabel(widget.language)}',
-          child: InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: widget.onPickLanguage,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(languageLabel(widget.language), style: label),
-                  Icon(Icons.expand_more, size: 16, color: muted),
-                ],
+        // Flexible: at large accessibility text sizes the label must shrink
+        // (ellipsis) rather than overflow the row.
+        Flexible(
+          child: Semantics(
+            button: true,
+            label: 'Code language, ${languageLabel(widget.language)}',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: widget.onPickLanguage,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        languageLabel(widget.language),
+                        style: label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Icon(Icons.expand_more, size: 16, color: muted),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-        const Spacer(),
         Semantics(
           button: true,
           label: _copied ? 'Copied' : 'Copy code',
