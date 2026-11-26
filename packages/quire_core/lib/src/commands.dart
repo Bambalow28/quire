@@ -837,18 +837,25 @@ class _InsertNodeCommand extends EditCommand {
   void execute(EditContext context, CommandExecutor executor) {
     final document = context.document;
     final node = request.node;
+    // An anchor that no longer exists means "at the end", never a throw.
+    final anchor = request.afterNodeId;
+    var after = anchor == null || document.getNodeById(anchor) == null
+        ? null
+        : anchor;
+    // Tables don't nest: one aimed into a cell goes after the whole table.
+    if (node is TableNode && after != null) {
+      after = document.topLevelIdOf(after);
+    }
     // A block dropped into a toggle/callout joins it: it takes the depth of
     // the line it follows, unless the caller already chose one.
-    final indent = request.afterNodeId == null
-        ? 0
-        : document.nestingAfter(request.afterNodeId!);
+    final indent = after == null ? 0 : document.nestingAfter(after);
     if (indent > 0 &&
         node is! TextNode &&
         !node.metadata.containsKey('indent')) {
       node.metadata = {...node.metadata, 'indent': indent};
     }
-    if (request.afterNodeId != null) {
-      document.insertNodeAfter(request.afterNodeId!, node);
+    if (after != null) {
+      document.insertNodeAfter(after, node);
     } else {
       document.insertNodeAt(document.nodes.length, node);
     }

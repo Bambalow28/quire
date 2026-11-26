@@ -36,6 +36,10 @@ abstract class DocumentInputHost {
 
   void requestKeepCaretVisible();
 
+  /// The platform closed the text connection on its own (keyboard dismissed
+  /// by the system, another input taking over).
+  void onConnectionClosed();
+
   /// The document position under [globalOffset] — used by
   /// `updateFloatingCursor` to place the caret under the trackpad-style
   /// floating cursor gesture (iOS space-bar cursor drag).
@@ -138,6 +142,9 @@ class DocumentInputClient implements DeltaTextInputClient {
   }
 
   void dispose() => detach();
+
+  /// Brings the keyboard back if the system hid it while focus stayed here.
+  void show() => _connection?.show();
 
   /// Recomputes the IME value the model implies and, if it actually differs
   /// from what the platform last reported, pushes it — this is how merges,
@@ -430,7 +437,7 @@ class DocumentInputClient implements DeltaTextInputClient {
     }
     _remoteValue = delta.apply(previous);
 
-    final (TextRange range, String text) = switch (delta) {
+    final (TextRange range, String raw) = switch (delta) {
       TextEditingDeltaInsertion() => (
         TextRange.collapsed(delta.insertionOffset),
         delta.textInserted,
@@ -442,6 +449,9 @@ class DocumentInputClient implements DeltaTextInputClient {
       ),
       _ => (TextRange.empty, ''),
     };
+    // A keyboard's own paste can carry CRLF; the resulting mismatch with
+    // [_remoteValue] makes the next sync push the clean text back.
+    final text = normalizeLineBreaks(raw);
 
     if (_crossNodeMode) {
       // The platform only holds a placeholder standing in for the real,
@@ -666,7 +676,13 @@ class DocumentInputClient implements DeltaTextInputClient {
 
   @override
   void connectionClosed() {
-    _connection = null;
+    final connection = _connection;
+    if (connection == null) return;
+    connection.connectionClosedReceived();
+    detach();
+    // Focus has to go too, or the editor looks focused with no way to type:
+    // only a focus change attaches a new connection.
+    host.onConnectionClosed();
   }
 
   @override

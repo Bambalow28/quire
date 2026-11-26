@@ -46,13 +46,16 @@ class _InsertTableCommand extends EditCommand {
         ),
       ),
     );
+    // An anchor that no longer exists means "at the end", never a throw.
+    final anchor = request.afterNodeId;
+    final after = anchor == null || context.document.getNodeById(anchor) == null
+        ? null
+        : anchor;
     // Dropped into a toggle/callout, the table takes that nesting depth.
-    final indent = request.afterNodeId == null
-        ? 0
-        : context.document.nestingAfter(request.afterNodeId!);
+    final indent = after == null ? 0 : context.document.nestingAfter(after);
     if (indent > 0) table.metadata = {...table.metadata, 'indent': indent};
-    if (request.afterNodeId != null) {
-      context.document.insertNodeAfter(request.afterNodeId!, table);
+    if (after != null) {
+      context.document.insertNodeAfter(after, table);
     } else {
       context.document.insertNodeAt(context.document.nodes.length, table);
     }

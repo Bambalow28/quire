@@ -248,6 +248,23 @@ class _QuireEditorState extends State<QuireEditor>
   }
 
   @override
+  void didUpdateWidget(QuireEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final old = oldWidget.controller;
+    if (old == widget.controller) return;
+    old.removeListener(_onModelChanged);
+    if (old.onNoteLinkRequest == _openNoteLinkPicker) {
+      old.onNoteLinkRequest = null;
+    }
+    widget.controller.addListener(_onModelChanged);
+    widget.controller.onNoteLinkRequest = _openNoteLinkPicker;
+    _handledFocusRequest = widget.controller.focusRequest;
+    _caretPosition = null;
+    _caretRect = null;
+    _syncAndPush();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onModelChanged);
@@ -486,6 +503,7 @@ class _QuireEditorState extends State<QuireEditor>
   /// instead of calling `controller.pasteClipboard` directly.
   Future<void> _pasteWithLinkDetection() async {
     final data = await Clipboard.getData('text/plain');
+    if (!mounted) return;
     final text = data?.text?.trim();
     final uri = text == null ? null : Uri.tryParse(text);
     final isBareUrl =
@@ -506,6 +524,21 @@ class _QuireEditorState extends State<QuireEditor>
     }
   }
 
+  /// Links typed without a scheme ("example.com") open as web addresses, and
+  /// one that can't be opened at all is ignored rather than thrown.
+  void _openLink(String url) {
+    final uri = Uri.tryParse(
+      RegExp(r'^[a-zA-Z][a-zA-Z0-9+-]*:').hasMatch(url) ? url : 'https://$url',
+    );
+    if (uri == null) return;
+    unawaited(
+      launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      ).catchError((Object _) => false),
+    );
+  }
+
   /// Tapping the empty tail below the last node focuses that node (if it's
   /// text) with the caret at its end — otherwise most of an almost-empty
   /// document would be dead to taps.
@@ -521,6 +554,7 @@ class _QuireEditorState extends State<QuireEditor>
       ),
     );
     widget.controller.requestFocus(last.id);
+    _inputClient.show();
   }
 
   // --- Tap-to-caret / drag-to-select (document-level gesture layer) -------
@@ -845,7 +879,7 @@ class _QuireEditorState extends State<QuireEditor>
       if (link?.name == 'noteLink' && noteId != null) {
         widget.controller.noteLinks?.onOpen(noteId);
       } else if (linkUrl != null) {
-        launchUrl(Uri.parse(linkUrl), mode: LaunchMode.externalApplication);
+        _openLink(linkUrl);
       } else if (position != null && _clickCount >= 2) {
         final nodeId = position.nodeId;
         final offset = (position.nodePosition as TextNodePosition).offset;
@@ -870,6 +904,7 @@ class _QuireEditorState extends State<QuireEditor>
         // means "show me the options" — copy/paste/select all — rather than
         // "move the caret", which is what every native text field does.
         widget.controller.requestFocus(position.nodeId);
+        _inputClient.show();
         _showContextMenu();
       } else if (position != null &&
           // A mouse/trackpad press always arms [_dragBase] (so a drag can
@@ -881,6 +916,7 @@ class _QuireEditorState extends State<QuireEditor>
         final nodeId = position.nodeId;
         final offset = (position.nodePosition as TextNodePosition).offset;
         _placeCaret(nodeId, offset);
+        _inputClient.show();
       }
     }
     _touchDownAt = null;
@@ -1552,6 +1588,9 @@ class _QuireEditorState extends State<QuireEditor>
   void requestKeepCaretVisible() => _keepCaretVisible();
 
   @override
+  void onConnectionClosed() => _editorFocusNode.unfocus();
+
+  @override
   DocumentPosition? resolveGlobalOffset(Offset globalOffset) =>
       _positionAt(globalOffset);
 
@@ -1581,7 +1620,11 @@ class _QuireEditorState extends State<QuireEditor>
   /// `TextNode` — landing at its start when arriving from the left/above, or
   /// its end when arriving from the right/below, the same convention every
   /// desktop text editor uses for Left/Right running off a paragraph's edge.
-  void _moveToAdjacentNode(String nodeId, {required bool forward}) {
+  void _moveToAdjacentNode(
+    String nodeId, {
+    required bool forward,
+    bool extend = false,
+  }) {
     final nodes = widget.controller.document.nodesInDocumentOrder;
     final index = nodes.indexWhere((n) => n.id == nodeId);
     if (index == -1) return;
@@ -1592,13 +1635,18 @@ class _QuireEditorState extends State<QuireEditor>
     ) {
       final target = nodes[i];
       if (target is! TextNode) continue;
-      final offset = forward ? 0 : target.text.text.length;
-      widget.controller.requestFocus(target.id);
-      widget.controller.changeSelection(
-        DocumentSelection.collapsed(
-          DocumentPosition(target.id, TextNodePosition(offset)),
-        ),
+      final position = DocumentPosition(
+        target.id,
+        TextNodePosition(forward ? 0 : target.text.text.length),
       );
+      widget.controller.requestFocus(target.id);
+      if (extend) {
+        _extendSelectionTo(position);
+      } else {
+        widget.controller.changeSelection(
+          DocumentSelection.collapsed(position),
+        );
+      }
       return;
     }
   }
@@ -1617,16 +1665,25 @@ class _QuireEditorState extends State<QuireEditor>
     required bool extend,
   }) {
     final selection = widget.controller.composer.selection;
+    // A plain arrow over a selection drops the caret at that end of it.
+    if (!extend && selection != null && !selection.isCollapsed) {
+      final baseFirst =
+          _compareDocumentPositions(selection.base, selection.extent) <= 0;
+      final edge = baseFirst == forward ? selection.extent : selection.base;
+      widget.controller.requestFocus(edge.nodeId);
+      widget.controller.changeSelection(DocumentSelection.collapsed(edge));
+      return;
+    }
     final node = widget.controller.document.getNodeById(nodeId);
     if (node is! TextNode) return;
     final currentOffset =
         (selection?.extent.nodePosition as TextNodePosition?)?.offset ?? 0;
     if (forward && currentOffset >= node.text.text.length) {
-      _moveToAdjacentNode(nodeId, forward: true);
+      _moveToAdjacentNode(nodeId, forward: true, extend: extend);
       return;
     }
     if (!forward && currentOffset <= 0) {
-      _moveToAdjacentNode(nodeId, forward: false);
+      _moveToAdjacentNode(nodeId, forward: false, extend: extend);
       return;
     }
     final text = node.text.text;
@@ -1676,6 +1733,94 @@ class _QuireEditorState extends State<QuireEditor>
     } else {
       widget.controller.changeSelection(DocumentSelection.collapsed(resolved));
     }
+  }
+
+  int? get _caretOffset {
+    final position = widget.controller.composer.selection?.extent.nodePosition;
+    return position is TextNodePosition ? position.offset : null;
+  }
+
+  /// Moves the caret, or the selection's extent, to [offset] in [nodeId].
+  void _goTo(String nodeId, int offset, {required bool extend}) {
+    final position = DocumentPosition(nodeId, TextNodePosition(offset));
+    if (extend) {
+      _extendSelectionTo(position);
+    } else {
+      widget.controller.changeSelection(DocumentSelection.collapsed(position));
+    }
+  }
+
+  /// Option/Ctrl + Left/Right.
+  void _moveCaretByWord(
+    String nodeId, {
+    required bool forward,
+    required bool extend,
+  }) {
+    final node = widget.controller.document.getNodeById(nodeId);
+    final offset = _caretOffset;
+    if (node is! TextNode || offset == null) return;
+    if (offset == (forward ? node.text.text.length : 0)) {
+      _moveToAdjacentNode(nodeId, forward: forward, extend: extend);
+      return;
+    }
+    _goTo(
+      nodeId,
+      _wordEdge(node.text.text, offset, forward: forward),
+      extend: extend,
+    );
+  }
+
+  /// Home/End and Cmd + Left/Right: the edge of the visual (wrapped) line.
+  void _moveCaretToLineEdge(
+    String nodeId, {
+    required bool end,
+    required bool extend,
+  }) {
+    final node = widget.controller.document.getNodeById(nodeId);
+    final paragraph = _laidOutParagraph(nodeId);
+    final offset = _caretOffset;
+    if (node is! TextNode || paragraph == null || offset == null) return;
+    final at = TextPosition(offset: offset);
+    final caret = paragraph.getOffsetForCaret(at, Rect.zero);
+    final middle = caret.dy + paragraph.getFullHeightForCaret(at) / 2;
+    var edge = paragraph
+        .getPositionForOffset(Offset(end ? paragraph.size.width : 0, middle))
+        .offset
+        .clamp(0, node.text.text.length);
+    // The offset at a soft wrap is drawn at the start of the lower line, so
+    // End stops just before the character the line wrapped on.
+    if (end &&
+        edge > offset &&
+        paragraph.getOffsetForCaret(TextPosition(offset: edge), Rect.zero).dy >
+            caret.dy + 0.5) {
+      edge -= node.text.text.substring(0, edge).characters.last.length;
+    }
+    _goTo(nodeId, edge, extend: extend);
+  }
+
+  /// Option/Ctrl + Backspace/Delete.
+  void _deleteWord(String nodeId, {required bool forward}) {
+    final controller = widget.controller;
+    if (controller.composer.selection?.isCollapsed == false) {
+      controller.deleteSelection();
+      return;
+    }
+    final node = controller.document.getNodeById(nodeId);
+    final offset = _caretOffset;
+    if (node is! TextNode || offset == null) return;
+    if (offset == (forward ? node.text.text.length : 0)) {
+      forward
+          ? controller.deleteForwardAtCaret()
+          : controller.backspaceAtCaret();
+      return;
+    }
+    final edge = _wordEdge(node.text.text, offset, forward: forward);
+    controller.replaceText(
+      nodeId: nodeId,
+      start: forward ? offset : edge,
+      end: forward ? edge : offset,
+      insertedText: '',
+    );
   }
 
   /// Physical-key bindings (desktop/hardware keyboard). A soft keyboard's
@@ -1810,6 +1955,35 @@ class _QuireEditorState extends State<QuireEditor>
           widget.controller.insertNewline;
       bindings[const SingleActivator(LogicalKeyboardKey.numpadEnter)] =
           widget.controller.insertNewline;
+    }
+    for (final shift in [false, true]) {
+      for (final (key, forward) in [
+        (LogicalKeyboardKey.arrowLeft, false),
+        (LogicalKeyboardKey.arrowRight, true),
+      ]) {
+        void byWord() =>
+            _moveCaretByWord(nodeId, forward: forward, extend: shift);
+        bindings[SingleActivator(key, alt: true, shift: shift)] = byWord;
+        bindings[SingleActivator(key, control: true, shift: shift)] = byWord;
+        bindings[SingleActivator(key, meta: true, shift: shift)] = () =>
+            _moveCaretToLineEdge(nodeId, end: forward, extend: shift);
+      }
+      bindings[SingleActivator(LogicalKeyboardKey.home, shift: shift)] = () =>
+          _moveCaretToLineEdge(nodeId, end: false, extend: shift);
+      bindings[SingleActivator(LogicalKeyboardKey.end, shift: shift)] = () =>
+          _moveCaretToLineEdge(nodeId, end: true, extend: shift);
+    }
+    if (isDesktop) {
+      bindings[const SingleActivator(LogicalKeyboardKey.delete)] =
+          widget.controller.deleteForwardAtCaret;
+      for (final (key, forward) in [
+        (LogicalKeyboardKey.backspace, false),
+        (LogicalKeyboardKey.delete, true),
+      ]) {
+        void word() => _deleteWord(nodeId, forward: forward);
+        bindings[SingleActivator(key, alt: true)] = word;
+        bindings[SingleActivator(key, control: true)] = word;
+      }
     }
     if (isDesktop) {
       bindings[const SingleActivator(LogicalKeyboardKey.tab)] =
@@ -3038,4 +3212,20 @@ class _ScrollableTableState extends State<_ScrollableTable> {
       ),
     );
   }
+}
+
+// A word starts on a letter or number: a lone combining mark (an emoji's
+// variation selector) must never become a word edge inside its character.
+final _word = RegExp(r"[\p{L}\p{N}_][\p{L}\p{M}\p{N}_']*", unicode: true);
+
+/// Where a word-wise caret move from [offset] lands: the end of the next word,
+/// or the start of the previous one.
+int _wordEdge(String text, int offset, {required bool forward}) {
+  var edge = 0;
+  for (final match in _word.allMatches(text)) {
+    if (forward && match.end > offset) return match.end;
+    if (!forward && match.start >= offset) break;
+    edge = match.start;
+  }
+  return forward ? text.length : edge;
 }

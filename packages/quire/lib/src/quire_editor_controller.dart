@@ -132,7 +132,15 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
   }
 
   @override
-  void onEdit(List<EditEvent> events) => notifyListeners();
+  void onEdit(List<EditEvent> events) {
+    // Undo, merges and shortcuts can remove the focused node; anything that
+    // anchors on it (inserting an image or divider) must follow the caret.
+    final id = _focusedNodeId;
+    if (id != null && document.getNodeById(id) == null) {
+      _focusedNodeId = composer.selection?.extent.nodeId;
+    }
+    notifyListeners();
+  }
 
   // Guards the scheduleMicrotask callbacks in [replaceText] (markdown/
   // auto-link shortcuts) against running after this controller is gone.
@@ -337,6 +345,55 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
     requestFocus(position.nodeId);
   }
 
+  /// The Delete key: removes the selection, the character after the caret, or
+  /// at the end of a line joins the next one (a following image or divider is
+  /// deleted). Never reaches into or out of a table cell.
+  void deleteForwardAtCaret() {
+    final selection = composer.selection;
+    if (selection == null) return;
+    if (!selection.isCollapsed) {
+      deleteSelection();
+      return;
+    }
+    final position = selection.extent;
+    final at = position.nodePosition;
+    final node = document.getNodeById(position.nodeId);
+    if (at is! TextNodePosition || node is! TextNode) return;
+    if (at.offset < node.text.text.length) {
+      final grapheme = node.text.text.substring(at.offset).characters.first;
+      replaceText(
+        nodeId: node.id,
+        start: at.offset,
+        end: at.offset + grapheme.length,
+        insertedText: '',
+      );
+      return;
+    }
+    final next = document.getNodeAfterInContainer(node.id);
+    // Joining a line folded away under this toggle would surprise the user.
+    if (next != null &&
+        node.blockType == 'toggleList' &&
+        node.isCollapsed &&
+        next.indent > node.indent) {
+      return;
+    }
+    if (next is TextNode) {
+      history.transaction(() {
+        history.execute([
+          ChangeSelectionRequest(
+            DocumentSelection(
+              base: position,
+              extent: DocumentPosition(next.id, const TextNodePosition(0)),
+            ),
+          ),
+          DeleteSelectionRequest(),
+        ]);
+      });
+    } else if (next is ImageNode || next is HorizontalRuleNode) {
+      history.execute([DeleteNodeRequest(next!.id)]);
+    }
+  }
+
   /// Inserts an [ImageNode] right after the currently-focused node (or at
   /// the document end if nothing is focused).
   void insertImage(String url) {
@@ -434,8 +491,22 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
     history.execute([ChangeLineSpacingRequest(spacing)]);
   }
 
-  void undo() => history.undo();
-  void redo() => history.redo();
+  void undo() {
+    history.undo();
+    _focusFollowsCaret();
+  }
+
+  void redo() {
+    history.redo();
+    _focusFollowsCaret();
+  }
+
+  /// A restored snapshot moves the caret; focus (without raising the
+  /// keyboard) has to move with it.
+  void _focusFollowsCaret() {
+    final id = composer.selection?.extent.nodeId;
+    if (_focusedNodeId != null && id != null) focusNode(id);
+  }
 
   bool get canUndo => history.canUndo;
   bool get canRedo => history.canRedo;
@@ -1407,6 +1478,7 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
     final selection = composer.selection;
     if (selection == null || selection.isCollapsed) return;
     await copySelection();
+    if (_disposed) return;
     history.execute([DeleteSelectionRequest()]);
     final id = composer.selection?.extent.nodeId;
     if (id != null) requestFocus(id);
@@ -1414,8 +1486,10 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
 
   Future<void> pasteClipboard() async {
     final data = await Clipboard.getData('text/plain');
-    final text = data?.text;
-    if (text == null || text.isEmpty) return;
+    // The editor can be gone by the time the clipboard answers.
+    if (_disposed || data?.text == null) return;
+    final text = normalizeLineBreaks(data!.text!);
+    if (text.isEmpty) return;
 
     final richNodes = QuireClipboard.instance.richNodesFor(text);
     if (richNodes != null && richNodes.isNotEmpty) {
@@ -1547,7 +1621,7 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
     final nodePosition = position.nodePosition;
     if (nodePosition is! TextNodePosition) return;
 
-    final segments = text.split('\n');
+    final segments = normalizeLineBreaks(text).split('\n');
     replaceText(
       nodeId: position.nodeId,
       start: nodePosition.offset,
@@ -1582,3 +1656,10 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
         : const UpstreamDownstreamNodePosition.downstream(),
   );
 }
+
+final _foreignLineBreak = RegExp('\r\n?|\u2028|\u2029');
+
+/// [text] with Windows, old-Mac and Unicode line breaks as plain `\n`, so no
+/// stray `\r` is ever stored inside a block.
+String normalizeLineBreaks(String text) =>
+    text.replaceAll(_foreignLineBreak, '\n');

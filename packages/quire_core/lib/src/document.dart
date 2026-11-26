@@ -68,6 +68,16 @@ class MutableDocument {
 
   DocumentNode getNodeAt(int index) => nodesInDocumentOrder[index];
 
+  /// The top-level node holding [id]: [id] itself, or the table it sits in.
+  String? topLevelIdOf(String id) {
+    String? top;
+    for (final node in nodesInDocumentOrder) {
+      if (isTopLevel(node.id)) top = node.id;
+      if (node.id == id) return top;
+    }
+    return null;
+  }
+
   /// Every node in document order: top-level nodes in list order, with a
   /// [TableNode]'s cell nodes visited row-major, immediately after the
   /// table itself.
@@ -83,16 +93,19 @@ class MutableDocument {
 
   List<DocumentNode> _buildOrder() {
     final ordered = <DocumentNode>[];
-    for (final node in _nodes) {
+    // Recursive: a stored document can hold a table inside a cell even though
+    // editing no longer creates one.
+    void visit(DocumentNode node) {
       ordered.add(node);
-      if (node is TableNode) {
-        for (final row in node.rows) {
-          for (final cell in row.cells) {
-            ordered.addAll(cell.nodes);
-          }
+      if (node is! TableNode) return;
+      for (final row in node.rows) {
+        for (final cell in row.cells) {
+          cell.nodes.forEach(visit);
         }
       }
     }
+
+    _nodes.forEach(visit);
     return List.unmodifiable(ordered);
   }
 
