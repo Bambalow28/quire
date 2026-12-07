@@ -16,7 +16,78 @@ TextNode _p(String id, {int indent = 0, String type = 'paragraph'}) => TextNode(
 
 List<String> _ids(MutableDocument d) => [for (final n in d.nodes) n.id];
 
+void _select(DocumentComposer c, String from, String to) =>
+    c.selection = DocumentSelection(
+      base: DocumentPosition(from, const TextNodePosition(0)),
+      extent: DocumentPosition(to, const TextNodePosition(1)),
+    );
+
 void main() {
+  group('ChangeBlockTypeRequest over several lines', () {
+    test('a callout wraps every selected line, nesting kept', () {
+      final (doc, composer, editor) = _setup([
+        _p('a'),
+        _p('b', type: 'listItemUnordered'),
+        _p('c', indent: 1, type: 'listItemUnordered'),
+        _p('d'),
+      ]);
+      _select(composer, 'a', 'c');
+      editor.execute([ChangeBlockTypeRequest('callout')]);
+      expect((doc.nodes[0] as TextNode).blockType, 'callout');
+      expect([for (final n in doc.nodes) n.indent], [0, 1, 2, 0]);
+      expect((doc.nodes[1] as TextNode).blockType, 'listItemUnordered');
+      expect(_ids(doc), ['a', 'b', 'c', 'd']);
+    });
+
+    test('wrapping the last lines leaves a line to write after', () {
+      final (doc, composer, editor) = _setup([_p('a'), _p('b')]);
+      _select(composer, 'a', 'b');
+      editor.execute([ChangeBlockTypeRequest('toggleList')]);
+      expect(doc.nodes.length, 3);
+      expect(doc.nodes.last.indent, 0);
+    });
+
+    test('turning the callout back off lets its content out', () {
+      final (doc, composer, editor) = _setup([
+        _p('a', type: 'callout'),
+        _p('b', indent: 1),
+        _p('c'),
+      ]);
+      _select(composer, 'a', 'a');
+      editor.execute([ChangeBlockTypeRequest('paragraph')]);
+      expect([for (final n in doc.nodes) n.indent], [0, 0, 0]);
+    });
+
+    test('a selection starting on an image wraps from the first line', () {
+      final (doc, composer, editor) = _setup([
+        ImageNode(id: 'img', url: 'x'),
+        _p('a'),
+        _p('b'),
+        _p('c'),
+      ]);
+      composer.selection = DocumentSelection(
+        base: DocumentPosition(
+          'img',
+          const UpstreamDownstreamNodePosition.upstream(),
+        ),
+        extent: DocumentPosition('b', const TextNodePosition(1)),
+      );
+      editor.execute([ChangeBlockTypeRequest('callout')]);
+      expect((doc.nodes[1] as TextNode).blockType, 'callout');
+      expect([for (final n in doc.nodes) n.indent], [0, 0, 1, 0]);
+    });
+
+    test('lists still convert line by line', () {
+      final (doc, composer, editor) = _setup([_p('a'), _p('b'), _p('c')]);
+      _select(composer, 'a', 'c');
+      editor.execute([ChangeBlockTypeRequest('listItemOrdered')]);
+      expect(
+        [for (final n in doc.nodes) (n as TextNode).blockType],
+        ['listItemOrdered', 'listItemOrdered', 'listItemOrdered'],
+      );
+    });
+  });
+
   group('MoveBlockRequest', () {
     test('moves a block down and up past a sibling', () {
       final (doc, _, editor) = _setup([_p('a'), _p('b'), _p('c')]);

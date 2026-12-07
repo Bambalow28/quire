@@ -704,10 +704,25 @@ class _ChangeBlockTypeCommand extends EditCommand {
 
   @override
   void execute(EditContext context, CommandExecutor executor) {
+    final selected = _textNodesInSelection(context).toList();
+    if (selected.length > 1 &&
+        _containerBlockTypes.contains(request.blockType) &&
+        identical(
+          context.document.containerOf(selected.first.id),
+          context.document.containerOf(selected.last.id),
+        )) {
+      return _wrapInContainer(context, executor);
+    }
     final document = context.document;
     final changedIds = <String>[];
     TextNode? lastNode;
-    for (final node in _textNodesInSelection(context)) {
+    for (final node in selected) {
+      if (_containerBlockTypes.contains(node.blockType) &&
+          !_containerBlockTypes.contains(request.blockType)) {
+        // Unwrapping a toggle/callout lets its content out with it, rather
+        // than leaving it indented under a line that no longer owns it.
+        changedIds.addAll(_outdentContent(document, node));
+      }
       node.metadata = _metadataForBlockType(node, request.blockType);
       changedIds.add(node.id);
       lastNode = node;
@@ -734,6 +749,67 @@ class _ChangeBlockTypeCommand extends EditCommand {
 
     executor.emit(DocumentEdited(changedIds));
   }
+
+  /// Several lines turned into a toggle/callout become *one*: the first line
+  /// is its title, everything after it (images and tables included) its
+  /// content, keeping its own relative nesting.
+  void _wrapInContainer(EditContext context, CommandExecutor executor) {
+    final document = context.document;
+    final (_, endPos) = context.composer.selection!.normalize(document);
+    final title = _textNodesInSelection(context).first;
+    final siblings = document.containerOf(title.id);
+    // Same container only: a table's own cell lines are not this box's.
+    bool sameLevel(DocumentNode n) =>
+        identical(document.containerOf(n.id), siblings);
+    final order = document.nodesInDocumentOrder;
+    final endIndex = document.getNodeIndexById(endPos.nodeId);
+    final content = [
+      for (var i = document.getNodeIndexById(title.id) + 1; i <= endIndex; i++)
+        if (sameLevel(order[i])) order[i],
+    ];
+    if (content.isEmpty) return;
+    // Whatever was nested under the last selected line travels with it.
+    final lastIndent = content.last.indent;
+    for (var i = endIndex + 1; i < order.length; i++) {
+      if (!sameLevel(order[i])) continue;
+      if (order[i].indent <= lastIndent) break;
+      content.add(order[i]);
+    }
+    final shallowest = content.map((n) => n.indent).reduce(math.min);
+    final shift = title.indent + 1 - shallowest;
+    title.metadata = _metadataForBlockType(title, request.blockType)
+      ..remove('collapsed');
+    for (final node in content) {
+      node.metadata = {
+        ...node.metadata,
+        'indent': (node.indent + shift).clamp(0, 8),
+      };
+    }
+    final changedIds = [title.id, for (final n in content) n.id];
+    // Somewhere to keep writing outside the new box, as for a single line.
+    if (document.getNodeAfterInContainer(content.last.id) == null) {
+      final paragraph = TextNode(
+        id: generateNodeId(),
+        text: AttributedText(''),
+        metadata: {if (title.indent > 0) 'indent': title.indent},
+      );
+      document.insertNodeAfter(content.last.id, paragraph);
+      changedIds.add(paragraph.id);
+    }
+    executor.emit(DocumentEdited(changedIds));
+  }
+}
+
+/// Outdents the content run of [container] by one level; returns the ids.
+List<String> _outdentContent(MutableDocument document, TextNode container) {
+  final ids = <String>[];
+  var next = document.getNodeAfter(container.id);
+  while (next != null && next.indent > container.indent) {
+    next.metadata = {...next.metadata, 'indent': next.indent - 1};
+    ids.add(next.id);
+    next = document.getNodeAfter(next.id);
+  }
+  return ids;
 }
 
 class _ChangeIndentCommand extends EditCommand {

@@ -83,13 +83,11 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
   String? _focusedNodeId;
   String? get focusedNodeId => _focusedNodeId;
 
-  /// True after the toolbar's explicit "hide keyboard" button — suppresses
-  /// the dimmed ghost caret (see quire_editor's `_buildGhostCaret`) so
-  /// dismissing the keyboard also clears the caret visually instead of
-  /// leaving a faint bar with no keyboard left to justify it. Cleared the
-  /// moment real focus returns to a node, or the +/emoji panel opens (which
-  /// still wants the ghost to mark where an insert will land).
-  bool _hideGhostCaret = false;
+  /// Whether an unfocused editor hides its caret — true by default, so
+  /// clicking away leaves no faint bar behind. Only the +/emoji panel clears
+  /// it while open (focus leaves for the panel, but the dimmed ghost still
+  /// marks where an insert will land); real focus returning sets it again.
+  bool _hideGhostCaret = true;
   bool get hideGhostCaret => _hideGhostCaret;
   set hideGhostCaret(bool value) {
     if (_hideGhostCaret == value) return;
@@ -440,7 +438,25 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
   /// Whether the focused node already carries [blockType] — what makes a
   /// toolbar button light up. [setBlockType] toggles on the same condition,
   /// so "lit" and "pressing this turns it off" can't drift apart.
-  bool isBlockType(String blockType) => focusedTextNode?.blockType == blockType;
+  /// Over several lines a list type is lit only when every line already is
+  /// one, so pressing it fills in the rest instead of clearing them all; a
+  /// toggle/callout is judged by its title, the first line.
+  bool isBlockType(String blockType) {
+    final selection = composer.selection;
+    if (selection == null ||
+        selection.isCollapsed ||
+        blockType == 'callout' ||
+        blockType == 'toggleList') {
+      return focusedTextNode?.blockType == blockType;
+    }
+    final (start, end) = selection.normalize(document);
+    final from = document.getNodeIndexById(start.nodeId);
+    final to = document.getNodeIndexById(end.nodeId);
+    final nodes = [
+      for (var i = from; i <= to; i++) document.getNodeAt(i),
+    ].whereType<TextNode>();
+    return nodes.isNotEmpty && nodes.every((n) => n.blockType == blockType);
+  }
 
   /// Sets [blockType] outright. For a control that *names* the state it wants
   /// — the text-size menu — where pressing the current choice again should do

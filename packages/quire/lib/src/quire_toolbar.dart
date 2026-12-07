@@ -128,6 +128,7 @@ class _QuireToolbarState extends State<QuireToolbar>
           _closingPanel = false;
           _showEmojiPicker = false;
         });
+        widget.controller.hideGhostCaret = true;
         if (hasFocusTarget) {
           if (id != null) {
             widget.controller.requestFocus(id);
@@ -209,6 +210,11 @@ class _QuireToolbarState extends State<QuireToolbar>
       _panelOpen = false;
       _closingPanel = false;
       _showEmojiPicker = false;
+      // The ghost caret was only for the panel. After this frame: the
+      // setter notifies, and this is mid-build.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => widget.controller.hideGhostCaret = true,
+      );
     }
     final showingOptions = _panelOpen && !_closingPanel;
 

@@ -301,7 +301,7 @@ class _QuireEditorState extends State<QuireEditor>
           ),
         );
       }
-      widget.controller.hideGhostCaret = false;
+      widget.controller.hideGhostCaret = true;
       _inputClient.attach();
     } else {
       _handleFocusLost();
@@ -2611,7 +2611,7 @@ class _QuireEditorState extends State<QuireEditor>
                 context: context,
                 composingRange: composingRange,
                 codeLanguage: node.blockType == 'code'
-                    ? node.metadata['language'] as String?
+                    ? _codeRun(node).first.metadata['language'] as String?
                     : null,
               ),
             ),
@@ -2665,25 +2665,48 @@ class _QuireEditorState extends State<QuireEditor>
           child: row,
         );
       case 'code':
+        // Consecutive code lines (Enter inside a block makes a new node) draw
+        // as one box: the header on the first line only, the rules and
+        // corners shared out between them.
+        final run = _codeRun(node);
+        final isFirst = run.first == node;
+        final isLast = run.last == node;
+        const rule = BorderSide(color: Color(0xFF4A4D52));
+        const corner = Radius.circular(10);
         return Container(
-          margin: EdgeInsets.only(left: indentPadding, bottom: 4),
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          margin: EdgeInsets.only(left: indentPadding, bottom: isLast ? 4 : 0),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            isFirst ? 4 : 0,
+            12,
+            isLast ? 12 : 0,
+          ),
           decoration: BoxDecoration(
             color: kInlineCodeChip,
-            border: Border.all(color: const Color(0xFF4A4D52)),
-            borderRadius: BorderRadius.circular(10),
+            border: Border(
+              top: isFirst ? rule : BorderSide.none,
+              bottom: isLast ? rule : BorderSide.none,
+              left: rule,
+              right: rule,
+            ),
+            borderRadius: BorderRadius.vertical(
+              top: isFirst ? corner : Radius.zero,
+              bottom: isLast ? corner : Radius.zero,
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _CodeBlockHeader(
-                language: node.metadata['language'] as String?,
-                text: node.text.text,
-                onPickLanguage: () => _pickCodeLanguage(node.id),
-              ),
-              row,
-            ],
-          ),
+          child: isFirst
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _CodeBlockHeader(
+                      language: node.metadata['language'] as String?,
+                      text: run.map((n) => n.text.text).join('\n'),
+                      onPickLanguage: () => _pickCodeLanguage(node.id),
+                    ),
+                    row,
+                  ],
+                )
+              : row,
         );
       case 'toggleList':
         return Padding(
@@ -2849,6 +2872,32 @@ class _QuireEditorState extends State<QuireEditor>
         ],
       ),
     );
+  }
+
+  /// The run of code lines [node] belongs to: neighbouring code nodes at
+  /// the same indent, in order. ponytail: walks per line per build, O(run²);
+  /// cache per build if very long code blocks ever stutter.
+  List<TextNode> _codeRun(TextNode node) {
+    bool joins(DocumentNode? n) =>
+        n is TextNode && n.blockType == 'code' && n.indent == node.indent;
+    final document = widget.controller.document;
+    var head = node;
+    for (
+      var p = document.getNodeBeforeInContainer(head.id);
+      joins(p);
+      p = document.getNodeBeforeInContainer(head.id)
+    ) {
+      head = p as TextNode;
+    }
+    final run = [head];
+    for (
+      var n = document.getNodeAfterInContainer(head.id);
+      joins(n);
+      n = document.getNodeAfterInContainer(n.id)
+    ) {
+      run.add(n as TextNode);
+    }
+    return run;
   }
 
   static const _containerContentScale = 0.875;
