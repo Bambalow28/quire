@@ -5,9 +5,9 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, kSecondaryMouseButton;
+    show HitTestResult, PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/material.dart' hide TableCell;
-import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/rendering.dart' show RenderMetaData, RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:quire_core/quire_core.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -219,7 +219,26 @@ class _QuireEditorState extends State<QuireEditor>
   bool _isOnSelectionHandle(Offset globalPosition) =>
       (_startHandleHitRect?.contains(globalPosition) ?? false) ||
       (_endHandleHitRect?.contains(globalPosition) ?? false) ||
-      (_blockHandleHitRect?.contains(globalPosition) ?? false);
+      (_blockHandleHitRect?.contains(globalPosition) ?? false) ||
+      _isOnEditorControl(globalPosition);
+
+  /// A press on an in-document control (checkbox, toggle chevron, table
+  /// menu, code-block header) belongs to that control: it must not also move
+  /// the caret or pop the keyboard — moving the caret off the table before
+  /// its menu opened made every row/column action hit the wrong cell.
+  bool _isOnEditorControl(Offset globalPosition) {
+    final result = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(
+      result,
+      globalPosition,
+      View.of(context).viewId,
+    );
+    return result.path.any(
+      (e) =>
+          e.target is RenderMetaData &&
+          (e.target as RenderMetaData).metaData == _EditorControl.tag,
+    );
+  }
 
   bool get _hasVisibleSelectionHandles {
     final selection = widget.controller.composer.selection;
@@ -707,15 +726,35 @@ class _QuireEditorState extends State<QuireEditor>
         TextNodePosition(rawOffset.clamp(0, node.text.text.length)),
       );
     }
+    // Inside a table cell but off its text (cell padding, or below a short
+    // cell in a tall row): only that cell's paragraphs are candidates.
+    // Without this every cell in a row is equally near vertically and the
+    // first one always won, so a click could never put the caret in any
+    // other column.
+    RenderBox? cellBox;
+    for (final node in widget.controller.document.nodesInDocumentOrder) {
+      if (node is! TextNode) continue;
+      final paragraph = _laidOutParagraph(node.id);
+      final box = paragraph == null ? null : _tableCellBoxOf(paragraph);
+      if (box == null) continue;
+      if ((box.localToGlobal(Offset.zero) & box.size).contains(
+        globalPosition,
+      )) {
+        cellBox = box;
+        break;
+      }
+    }
     // Between two nodes (or past the last one): fall back to the vertically
     // nearest node, so a drag doesn't freeze whenever it crosses a gap.
     TextNode? nearest;
+    RenderParagraph? nearestParagraph;
     var nearestDistance = double.infinity;
     var above = false;
     for (final node in widget.controller.document.nodesInDocumentOrder) {
       if (node is! TextNode) continue;
       final paragraph = _laidOutParagraph(node.id);
       if (paragraph == null) continue;
+      if (cellBox != null && _tableCellBoxOf(paragraph) != cellBox) continue;
       final rect = paragraph.localToGlobal(Offset.zero) & paragraph.size;
       final distance = globalPosition.dy < rect.top
           ? rect.top - globalPosition.dy
@@ -725,14 +764,39 @@ class _QuireEditorState extends State<QuireEditor>
       if (distance < nearestDistance) {
         nearestDistance = distance;
         nearest = node;
+        nearestParagraph = paragraph;
         above = globalPosition.dy < rect.top;
       }
     }
     if (nearest == null) return null;
+    if (nearestDistance == 0) {
+      // Level with the text but beside it: the nearest spot on that line.
+      final local = nearestParagraph!.globalToLocal(globalPosition);
+      final raw = nearestParagraph
+          .getPositionForOffset(
+            Offset(local.dx.clamp(0, nearestParagraph.size.width), local.dy),
+          )
+          .offset;
+      return DocumentPosition(
+        nearest.id,
+        TextNodePosition(raw.clamp(0, nearest.text.text.length)),
+      );
+    }
     return DocumentPosition(
       nearest.id,
       TextNodePosition(above ? 0 : nearest.text.text.length),
     );
+  }
+
+  /// The render box of the table cell [paragraph] sits in, if any.
+  static RenderBox? _tableCellBoxOf(RenderObject paragraph) {
+    RenderObject? child = paragraph;
+    while (child != null) {
+      final parent = child.parent;
+      if (parent is RenderTableGrid) return child as RenderBox;
+      child = parent;
+    }
+    return null;
   }
 
   /// The `'link'` (or, when the host handles them, `'noteLink'`) attribution
@@ -2464,7 +2528,9 @@ class _QuireEditorState extends State<QuireEditor>
             child: Padding(
               padding: const EdgeInsets.all(6),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                // Stretch: each paragraph spans the cell, so a click anywhere
+                // across it lands on text and center/right alignment works.
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [for (final n in cell.nodes) _buildNode(context, n)],
               ),
@@ -2501,16 +2567,18 @@ class _QuireEditorState extends State<QuireEditor>
           ),
           Align(
             alignment: Alignment.centerLeft,
-            child: TableSettingsMenu(
-              controller: widget.controller,
-              tableId: node.id,
-              icon: Icon(
-                Icons.settings_outlined,
-                size: 16,
-                color: Theme.of(context).hintColor,
+            child: _EditorControl(
+              child: TableSettingsMenu(
+                controller: widget.controller,
+                tableId: node.id,
+                icon: Icon(
+                  Icons.settings_outlined,
+                  size: 16,
+                  color: Theme.of(context).hintColor,
+                ),
+                iconSize: 16,
+                padding: EdgeInsets.zero,
               ),
-              iconSize: 16,
-              padding: EdgeInsets.zero,
             ),
           ),
         ],
@@ -3022,13 +3090,15 @@ class _QuireEditorState extends State<QuireEditor>
             offset: Offset(0, markCentreInLine - boxHeight / 2),
             child: Transform.scale(
               scale: kCheckboxMarkScale,
-              child: ExcludeFocus(
-                child: Checkbox(
-                  value: node.isChecked,
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  onChanged: (_) =>
-                      widget.controller.toggleTaskChecked(node.id),
+              child: _EditorControl(
+                child: ExcludeFocus(
+                  child: Checkbox(
+                    value: node.isChecked,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: (_) =>
+                        widget.controller.toggleTaskChecked(node.id),
+                  ),
                 ),
               ),
             ),
@@ -3046,14 +3116,16 @@ class _QuireEditorState extends State<QuireEditor>
         child: SizedBox(
           width: 24,
           height: math.max(height, iconSize),
-          child: IconButton(
-            padding: EdgeInsets.zero,
-            iconSize: iconSize,
-            visualDensity: VisualDensity.compact,
-            icon: Icon(
-              node.isCollapsed ? Icons.chevron_right : Icons.expand_more,
+          child: _EditorControl(
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              iconSize: iconSize,
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                node.isCollapsed ? Icons.chevron_right : Icons.expand_more,
+              ),
+              onPressed: () => widget.controller.toggleCollapsed(node.id),
             ),
-            onPressed: () => widget.controller.toggleCollapsed(node.id),
           ),
         ),
       );
@@ -3167,57 +3239,78 @@ class _CodeBlockHeaderState extends State<_CodeBlockHeader> {
     // The block is dark in both themes, so the strip can't use theme greys.
     const muted = Colors.white54;
     final label = theme.textTheme.labelMedium?.copyWith(color: muted);
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        // Flexible: at large accessibility text sizes the label must shrink
-        // (ellipsis) rather than overflow the row.
-        Flexible(
-          child: Semantics(
-            button: true,
-            label: 'Code language, ${languageLabel(widget.language)}',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: widget.onPickLanguage,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        languageLabel(widget.language),
-                        style: label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+    return _EditorControl(
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          // Flexible: at large accessibility text sizes the label must shrink
+          // (ellipsis) rather than overflow the row.
+          Flexible(
+            child: Semantics(
+              button: true,
+              label: 'Code language, ${languageLabel(widget.language)}',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: widget.onPickLanguage,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          languageLabel(widget.language),
+                          style: label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    Icon(Icons.expand_more, size: 16, color: muted),
-                  ],
+                      Icon(Icons.expand_more, size: 16, color: muted),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        Semantics(
-          button: true,
-          label: _copied ? 'Copied' : 'Copy code',
-          child: InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: widget.text.isEmpty ? null : _copy,
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Icon(
-                _copied ? Icons.check : Icons.content_copy,
-                size: 16,
-                color: _copied ? kInlineCodeColor : muted,
+          Semantics(
+            button: true,
+            label: _copied ? 'Copied' : 'Copy code',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: widget.text.isEmpty ? null : _copy,
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  _copied ? Icons.check : Icons.content_copy,
+                  size: 16,
+                  color: _copied ? kInlineCodeColor : muted,
+                ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
+}
+
+/// Marks an in-document control whose presses the editor must leave alone
+/// (see `_isOnEditorControl`).
+class _EditorControl extends StatelessWidget {
+  const _EditorControl({required this.child});
+
+  static const tag = 'quire-editor-control';
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MetaData(
+    metaData: tag,
+    behavior: HitTestBehavior.translucent,
+    child: child,
+  );
 }
 
 /// A wide table's horizontal scroller. The scrollbar shows on desktop (where

@@ -162,22 +162,11 @@ void main() {
     );
     await tester.pump();
 
-    // Two "Table settings" buttons now exist — the toolbar's and the
-    // table's own — so disambiguate to the toolbar's (the first one built).
-    await tester.tap(find.byTooltip('Table settings').first);
+    await tester.tap(find.byTooltip('Table settings'));
     await tester.pumpAndSettle();
 
-    final splitItem = tester.widget<PopupMenuItem<VoidCallback>>(
-      find.widgetWithText(PopupMenuItem<VoidCallback>, 'Split cell'),
-    );
-    expect(splitItem.enabled, isFalse);
-
-    final mergeItem = tester.widget<PopupMenuItem<VoidCallback>>(
-      find.widgetWithText(
-        PopupMenuItem<VoidCallback>,
-        'Merge with cell to the right',
-      ),
-    );
-    expect(mergeItem.enabled, isTrue);
+    // Only the actions that apply are offered: nothing is merged yet.
+    expect(find.text('Split cell'), findsNothing);
+    expect(find.text('Merge with right'), findsOneWidget);
   });
 }

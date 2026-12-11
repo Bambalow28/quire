@@ -532,6 +532,16 @@ class _OptionsPanel extends StatelessWidget {
             block('Checklist', 'listItemTask', Icons.checklist),
             block('Toggle list', 'toggleList', Icons.arrow_drop_down_circle),
             block('Callout', 'callout', Icons.rectangle_outlined),
+            block('Quote', 'blockquote', Icons.format_quote),
+            block('Code block', 'code', Icons.code),
+            _OptionRow(
+              label: 'Strikethrough',
+              icon: Icons.strikethrough_s,
+              selected: controller.activeAttributions.contains(
+                const Attribution('strikethrough'),
+              ),
+              onTap: controller.toggleStrikethrough,
+            ),
             // The swatches apply to the selection (or arm the
             // caret) and the panel stays open so several can be tried.
             SwatchRow(
@@ -548,12 +558,6 @@ class _OptionsPanel extends StatelessWidget {
               active: controller.activeHighlight,
               highlight: true,
               onPick: controller.setHighlight,
-            ),
-            _OptionRow(
-              label: 'Code',
-              icon: Icons.code,
-              selected: controller.isBlockType('code'),
-              onTap: () => controller.setBlockType('code'),
             ),
             if (controller.noteLinks != null)
               _OptionRow(
@@ -574,46 +578,46 @@ class _OptionsPanel extends StatelessWidget {
                 icon: Icons.more_horiz,
                 onTap: () => showBlockMenu(context, controller, blockId),
               ),
-            _OptionRow(
-              label: 'Decrease indent',
-              icon: Icons.format_indent_decrease,
-              onTap: () => controller.changeIndent(-1),
-            ),
-            _OptionRow(
-              label: 'Increase indent',
+            _StepperRow(
+              label: 'Indent',
               icon: Icons.format_indent_increase,
-              onTap: () => controller.changeIndent(1),
+              decreaseTooltip: 'Decrease indent',
+              increaseTooltip: 'Increase indent',
+              decreaseIcon: Icons.format_indent_decrease,
+              increaseIcon: Icons.format_indent_increase,
+              onDecrease: () => controller.changeIndent(-1),
+              onIncrease: () => controller.changeIndent(1),
             ),
             _AlignmentRow(controller: controller),
             Builder(
               builder: (context) {
                 final spacing = controller.focusedTextNode?.lineSpacing ?? 1.15;
-                final index = _lineSpacingSteps.indexOf(spacing);
-                // Not one of the fixed steps (e.g. loaded from other
-                // content) — treat as between steps rather than crashing on
-                // a -1 lookup either side.
-                final safeIndex = index == -1 ? 0 : index;
-                return Column(
-                  children: [
-                    _OptionRow(
-                      label: 'Decrease line spacing',
-                      icon: Icons.unfold_less,
-                      onTap: safeIndex > 0
-                          ? () => controller.changeLineSpacing(
-                              _lineSpacingSteps[safeIndex - 1],
-                            )
-                          : null,
-                    ),
-                    _OptionRow(
-                      label: 'Increase line spacing',
-                      icon: Icons.unfold_more,
-                      onTap: safeIndex < _lineSpacingSteps.length - 1
-                          ? () => controller.changeLineSpacing(
-                              _lineSpacingSteps[safeIndex + 1],
-                            )
-                          : null,
-                    ),
-                  ],
+                // Off the fixed steps (e.g. loaded from other content): step
+                // to the nearest one either side rather than jumping to an end.
+                final lower = _lineSpacingSteps.lastWhere(
+                  (s) => s < spacing - 0.001,
+                  orElse: () => spacing,
+                );
+                final higher = _lineSpacingSteps.firstWhere(
+                  (s) => s > spacing + 0.001,
+                  orElse: () => spacing,
+                );
+                return _StepperRow(
+                  label: 'Line spacing',
+                  icon: Icons.format_line_spacing,
+                  value: spacing
+                      .toStringAsFixed(2)
+                      .replaceFirst(RegExp(r'0$'), ''),
+                  decreaseTooltip: 'Decrease line spacing',
+                  increaseTooltip: 'Increase line spacing',
+                  decreaseIcon: Icons.unfold_less,
+                  increaseIcon: Icons.unfold_more,
+                  onDecrease: lower < spacing
+                      ? () => controller.changeLineSpacing(lower)
+                      : null,
+                  onIncrease: higher > spacing
+                      ? () => controller.changeLineSpacing(higher)
+                      : null,
                 );
               },
             ),
@@ -651,12 +655,13 @@ class _OptionsPanel extends StatelessWidget {
               onTap: onShowEmoji,
             ),
             if (tableCell != null)
-              _OptionRow(
-                label: 'Table settings',
-                icon: Icons.settings_outlined,
-                trailing: TableSettingsMenu(
-                  controller: controller,
-                  tableId: tableCell.table.id,
+              TableSettingsMenu(
+                controller: controller,
+                tableId: tableCell.table.id,
+                child: const _OptionRow(
+                  label: 'Edit table',
+                  icon: Icons.table_rows_outlined,
+                  trailing: Icon(Icons.chevron_right),
                 ),
               ),
             _OptionRow(
@@ -772,6 +777,67 @@ class _AlignmentRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A row with a pair of step buttons (and optionally the current value) —
+/// one row per control instead of a "Decrease …" and an "Increase …" row.
+class _StepperRow extends StatelessWidget {
+  const _StepperRow({
+    required this.label,
+    required this.icon,
+    required this.decreaseTooltip,
+    required this.increaseTooltip,
+    required this.decreaseIcon,
+    required this.increaseIcon,
+    required this.onDecrease,
+    required this.onIncrease,
+    this.value,
+  });
+
+  final String label;
+  final IconData icon;
+  final String decreaseTooltip;
+  final String increaseTooltip;
+  final IconData decreaseIcon;
+  final IconData increaseIcon;
+  final VoidCallback? onDecrease;
+  final VoidCallback? onIncrease;
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    dense: true,
+    leading: Icon(icon),
+    title: Text(label),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: decreaseTooltip,
+          visualDensity: VisualDensity.compact,
+          icon: Icon(decreaseIcon),
+          onPressed: onDecrease,
+        ),
+        if (value != null)
+          SizedBox(
+            width: 36,
+            child: Text(
+              value!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        IconButton(
+          tooltip: increaseTooltip,
+          visualDensity: VisualDensity.compact,
+          icon: Icon(increaseIcon),
+          onPressed: onIncrease,
+        ),
+      ],
+    ),
+  );
 }
 
 /// One row of the options panel: icon, name, and — when the action has an

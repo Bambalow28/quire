@@ -680,6 +680,29 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
     final cell = focusedTableCell;
     if (cell == null) return;
     history.execute([DeleteTableRowRequest(cell.table.id, row: cell.row)]);
+    _refocusCell(cell.table.id, cell.row, cell.column);
+  }
+
+  /// After a row/column delete the caret's own cell is gone and the core
+  /// clears the selection — put it in the cell that took its place (or the
+  /// last one before it), so the next table action still has a target.
+  void _refocusCell(String tableId, int row, int column) {
+    final table = document.getNodeById(tableId);
+    if (table is! TableNode) return;
+    final (rows, columns) = table.gridSize;
+    if (rows == 0 || columns == 0) return;
+    final cell = table.cellAt(
+      row.clamp(0, rows - 1),
+      column.clamp(0, columns - 1),
+    );
+    final id = cell?.nodes.firstOrNull?.id;
+    if (id == null) return;
+    changeSelection(
+      DocumentSelection.collapsed(
+        DocumentPosition(id, const TextNodePosition(0)),
+      ),
+    );
+    requestFocus(id);
   }
 
   void insertTableColumnLeft() {
@@ -704,28 +727,78 @@ class QuireEditorController extends ChangeNotifier implements EditListener {
     history.execute([
       DeleteTableColumnRequest(cell.table.id, column: cell.column),
     ]);
+    _refocusCell(cell.table.id, cell.row, cell.column);
   }
 
-  /// Whether the caret's cell has a cell to its right to merge with — the
-  /// toolbar acts on the caret's cell only, there is no rectangular mouse
-  /// selection.
-  bool get canMergeFocusedCellRight {
-    final cell = focusedTableCell;
-    if (cell == null) return false;
-    final (_, columnCount) = cell.table.gridSize;
-    return cell.column + 1 < columnCount;
+  /// The rectangle (inclusive) that merging the caret's cell with its
+  /// neighbour [right] of it, or below it, would cover — `null` when that
+  /// neighbour doesn't line up with the cell's own edge (merging it would
+  /// leave a ragged, non-rectangular cell) or there is none.
+  ({int r0, int c0, int r1, int c1})? _mergeTarget({required bool right}) {
+    final focus = focusedTableCell;
+    if (focus == null) return null;
+    final grid = focus.table.grid;
+    final rows = grid.length;
+    final columns = rows == 0 ? 0 : grid[0].length;
+    final cell = grid[focus.row][focus.column];
+    if (cell == null) return null;
+    final r0 = focus.row, c0 = focus.column;
+    final r1 = r0 + cell.rowSpan - 1, c1 = c0 + cell.colSpan - 1;
+    // The strip of grid positions just past the cell's right/bottom edge.
+    final edge = right ? c1 + 1 : r1 + 1;
+    if (edge >= (right ? columns : rows)) return null;
+    final strip = [
+      if (right)
+        for (var r = r0; r <= r1; r++) (r, edge)
+      else
+        for (var c = c0; c <= c1; c++) (edge, c),
+    ];
+    // Every neighbour must start on that edge, stay inside the cell's
+    // extent, and reach equally far — then the union is a rectangle.
+    var far = -1;
+    for (final (r, c) in strip) {
+      final n = grid[r][c]!;
+      final (nr, nc) = _originOf(grid, n);
+      if ((right ? nc : nr) != edge) return null;
+      if (right
+          ? (nr < r0 || nr + n.rowSpan - 1 > r1)
+          : (nc < c0 || nc + n.colSpan - 1 > c1)) {
+        return null;
+      }
+      final reach = right ? nc + n.colSpan - 1 : nr + n.rowSpan - 1;
+      if (far != -1 && reach != far) return null;
+      far = reach;
+    }
+    return right
+        ? (r0: r0, c0: c0, r1: r1, c1: far)
+        : (r0: r0, c0: c0, r1: far, c1: c1);
   }
 
-  void mergeWithNextCell() {
-    if (!canMergeFocusedCellRight) return;
-    final cell = focusedTableCell!;
+  static (int, int) _originOf(List<List<TableCell?>> grid, TableCell cell) {
+    for (var r = 0; r < grid.length; r++) {
+      for (var c = 0; c < grid[r].length; c++) {
+        if (identical(grid[r][c], cell)) return (r, c);
+      }
+    }
+    return (-1, -1);
+  }
+
+  bool get canMergeFocusedCellRight => _mergeTarget(right: true) != null;
+  bool get canMergeFocusedCellDown => _mergeTarget(right: false) != null;
+
+  void mergeWithNextCell() => _merge(right: true);
+  void mergeWithCellBelow() => _merge(right: false);
+
+  void _merge({required bool right}) {
+    final target = _mergeTarget(right: right);
+    if (target == null) return;
     history.execute([
       MergeTableCellsRequest(
-        cell.table.id,
-        fromRow: cell.row,
-        fromColumn: cell.column,
-        toRow: cell.row,
-        toColumn: cell.column + 1,
+        focusedTableCell!.table.id,
+        fromRow: target.r0,
+        fromColumn: target.c0,
+        toRow: target.r1,
+        toColumn: target.c1,
       ),
     ]);
   }

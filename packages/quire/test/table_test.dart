@@ -237,13 +237,13 @@ void main() {
     await tester.tap(find.byTooltip('Table settings'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Add row at end'), findsOneWidget);
+    expect(find.text('Add row'), findsOneWidget);
     expect(find.text('Delete table'), findsOneWidget);
   });
 
   testWidgets(
-    'with the caret outside the table, Delete row is disabled and Add row '
-    'at end is enabled',
+    'with the caret outside the table, the menu offers only what needs no '
+    'cell',
     (tester) async {
       final controller = QuireEditorController(
         document: MutableDocument(
@@ -256,13 +256,10 @@ void main() {
       await tester.tap(find.byTooltip('Table settings'));
       await tester.pumpAndSettle();
 
-      final deleteRow = tester.widget<PopupMenuItem<VoidCallback>>(
-        find.widgetWithText(PopupMenuItem<VoidCallback>, 'Delete row'),
-      );
-      expect(deleteRow.enabled, isFalse);
+      expect(find.text('Delete row'), findsNothing);
 
       final addRow = tester.widget<PopupMenuItem<VoidCallback>>(
-        find.widgetWithText(PopupMenuItem<VoidCallback>, 'Add row at end'),
+        find.widgetWithText(PopupMenuItem<VoidCallback>, 'Add row'),
       );
       expect(addRow.enabled, isTrue);
     },
@@ -279,7 +276,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Table settings'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Add row at end'));
+      await tester.tap(find.text('Add row'));
       await tester.pumpAndSettle();
 
       final table = controller.document.getNodeById('t') as TableNode;
@@ -346,5 +343,127 @@ void main() {
       tester.getBottomLeft(findNode('t_r0c0')).dy,
       lessThanOrEqualTo(tester.getBottomLeft(tableBox).dy),
     );
+  });
+
+  group('regressions', () {
+    String? caretNode(QuireEditorController c) =>
+        c.composer.selection?.extent.nodeId;
+
+    testWidgets('a mouse click in a cell\'s empty area puts the caret there', (
+      tester,
+    ) async {
+      final table = _grid('t', 2, 3);
+      // A tall first cell makes the row taller than the other cells' text.
+      (table.cellAt(0, 0)!.nodes.single as TextNode).text = AttributedText(
+        'one\ntwo\nthree\nfour',
+      );
+      final controller = QuireEditorController(
+        document: MutableDocument(nodes: [table]),
+      );
+      await _pumpEditor(tester, controller);
+
+      final cell = tester.getRect(findNode('t_r0c2'));
+      // Bottom of the row, below the short cell's only line.
+      final grid = tester.getRect(find.byType(TableGrid));
+      await tester.tapAt(
+        Offset(cell.right - 4, grid.top + 60),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(caretNode(controller), 't_r0c2');
+
+      // Right of a short cell's text, on its line.
+      await tester.tapAt(
+        Offset(
+          tester.getRect(findNode('t_r1c1')).right - 2,
+          tester.getCenter(findNode('t_r1c1')).dy,
+        ),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(caretNode(controller), 't_r1c1');
+    });
+
+    testWidgets('opening the table menu keeps the caret in its cell', (
+      tester,
+    ) async {
+      final controller = QuireEditorController(
+        document: MutableDocument(nodes: [_grid('t', 2, 3)]),
+      );
+      await _pumpEditor(tester, controller);
+      await tester.tap(findNode('t_r0c1'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Table settings'));
+      await tester.pumpAndSettle();
+      expect(caretNode(controller), 't_r0c1');
+      expect(find.text('COLUMN 2'), findsOneWidget);
+
+      await tester.tap(find.text('Insert left'));
+      await tester.pumpAndSettle();
+      expect((controller.document.getNodeById('t') as TableNode).gridSize, (
+        2,
+        4,
+      ));
+    });
+
+    testWidgets('deleting a row leaves the caret in the table', (tester) async {
+      final controller = QuireEditorController(
+        document: MutableDocument(nodes: [_grid('t', 3, 2)]),
+      );
+      await _pumpEditor(tester, controller);
+      await tester.tap(findNode('t_r1c1'));
+      await tester.pumpAndSettle();
+
+      controller.deleteTableRow();
+      await tester.pumpAndSettle();
+      expect(caretNode(controller), 't_r2c1');
+      expect(controller.focusedTableCell?.row, 1);
+    });
+
+    test('merge right on an already-merged cell takes the next column', () {
+      final controller = QuireEditorController(
+        document: MutableDocument(nodes: [_grid('t', 2, 3)]),
+      )..requestFocus('t_r0c0');
+      controller.mergeWithNextCell();
+      controller.mergeWithNextCell();
+      final table = controller.document.getNodeById('t') as TableNode;
+      expect(table.cellAt(0, 0)!.colSpan, 3);
+      expect(controller.canMergeFocusedCellRight, isFalse);
+
+      // Merging down a 3-wide cell needs a row whose cells line up: they do.
+      expect(controller.canMergeFocusedCellDown, isTrue);
+      controller.mergeWithCellBelow();
+      expect(table.cellAt(0, 0)!.rowSpan, 2);
+      expect(table.cellAt(0, 0)!.colSpan, 3);
+    });
+
+    test('a merge that would leave a ragged cell is not offered', () {
+      final controller = QuireEditorController(
+        document: MutableDocument(nodes: [_grid('t', 2, 3)]),
+      )..requestFocus('t_r0c1');
+      controller.mergeWithCellBelow(); // (0,1) spans 2 rows
+      controller.requestFocus('t_r0c0');
+      // (0,0) is one row tall; its right neighbour is two — not a rectangle.
+      expect(controller.canMergeFocusedCellRight, isFalse);
+    });
+
+    testWidgets('the menu still targets the caret\'s cell after focus left', (
+      tester,
+    ) async {
+      final controller = QuireEditorController(
+        document: MutableDocument(nodes: [_grid('t', 2, 2)]),
+      );
+      await _pumpEditor(tester, controller);
+      await tester.tap(findNode('t_r1c1'));
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Table settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('ROW 2'), findsOneWidget);
+      expect(find.text('COLUMN 2'), findsOneWidget);
+    });
   });
 }

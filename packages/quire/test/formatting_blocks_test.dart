@@ -522,7 +522,7 @@ void main() {
       await tester.tap(find.byTooltip('More options'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text('Code'),
+        find.text('Code block'),
         100,
         scrollable: find
             .descendant(
@@ -548,7 +548,7 @@ void main() {
       tester,
     ) async {
       await openPanelAtInlineCode(tester, _controller([_p('a')]));
-      expect(find.text('Code'), findsOneWidget);
+      expect(find.text('Code block'), findsOneWidget);
       expect(find.text('Link to note'), findsNothing);
     });
   });
